@@ -16,10 +16,12 @@ bleibt im Gastnetz: Es spricht nur mit Saga, Saga holt den Strom von Home Assist
   Stream-Server hat, die **Music-Assistant-Adresse** (meist `http://<Home-Assistant-Rechner>:8097`). Saga holt Musik nur von diesen beiden Adressen.
 - In Saga (Einstellungen › API & Integrationen): ein **API-Token** mit dem Bereich *Raumdisplays als Lautsprecher* (sonst nichts).
 
-### Installation (HACS)
+### Installation (Marketplace, ab Home Assistant 2026.11)
 
-1. HACS › drei Punkte › **Benutzerdefinierte Repositories** › Adresse dieses Repositorys, Typ *Integration*.
+1. Einstellungen › **Marketplace** › **Add from link** › `yggdrasil-sh/saga-homeassistant` (Typ *Integration*) › Hinzufügen.
 2. **Saga** installieren, Home Assistant neu starten.
+
+Vor Home Assistant 2026.11: über HACS › drei Punkte › *Benutzerdefinierte Repositories* › dieses Repository, Typ *Integration*.
 3. Einstellungen › Geräte & Dienste › **Integration hinzufügen › Saga**: Saga-Adresse (`https://…`) und Token eintragen.
    `http` nur im eigenen Netz und nur mit dem ausdrücklichen Haken. Beim Einrichten wird die Verbindung getestet.
 
@@ -66,9 +68,11 @@ in Saga (Settings › Home Assistant) the Home Assistant connection and - if Mus
 Assistant address* (usually `http://<home-assistant-host>:8097`); in Saga (Settings › API & integrations) an **API token** with the
 scope *Room displays as speakers* (nothing else).
 
-**Install (HACS):** HACS › ⋮ › *Custom repositories* › this repository, type *Integration* › install **Saga** › restart ›
+**Install (Marketplace, Home Assistant 2026.11 or later):** *Settings › Marketplace › Add from link* ›
+`yggdrasil-sh/saga-homeassistant` (type *Integration*) › install **Saga** › restart ›
 *Settings › Devices & services › Add integration › Saga* › enter the Saga address (`https://…`) and the token. Plain `http` only on
 your own network and only with the explicit checkbox. The connection is tested during setup.
+Before Home Assistant 2026.11: add this repository in HACS as a custom repository (type *Integration*).
 
 **What you get:** one `media_player` per display (device with the **room as suggested area**, `entity_id` from the name without the area in front, e.g. "Küche" → `media_player.kueche`); **new displays appear on their own**,
 removed ones become unavailable. Play (also `media-source://`), pause/resume, stop, volume, mute, browse media. Polling every 5 s
