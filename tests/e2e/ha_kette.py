@@ -178,6 +178,7 @@ async def run():
             ok("media_player fuer das Display da, Attribut saga_display, kein mass_player_type",
                e and "mass_player_type" not in e["attributes"] and e["attributes"]["saga_display"] == did, e)
             eid = e["entity_id"] if e else ""
+            ok("entity_id aus dem Namen, ohne Bereich davor, ü -> ue (media_player.kueche)", eid == "media_player.kueche", eid)
             st, x = await ha(s, "GET", f"/api/states/{eid}")
             ok("Display online: idle (nicht unavailable)", x.get("state") == "idle", x.get("state"))
             st, reg = await ha(s, "GET", "/api/config")
@@ -230,8 +231,8 @@ async def run():
             did2, _ = raum.anlegen(A, "Bad", "Bad")
 
             async def zwei():                                    # offline: unavailable (dann ohne Attribute), aber die Entitaet ist da
-                st, states = await ha(s, "GET", "/api/states")           # entity_id fuehrt den Bereich als Praefix (bad_bad)
-                return next((e for e in states if e["entity_id"].startswith("media_player.bad")), None)
+                st, states = await ha(s, "GET", "/api/states")           # ohne Vorschlag fuehrte die entity_id den Bereich davor (bad_bad)
+                return next((e for e in states if e["entity_id"] == "media_player.bad"), None)
             x2 = await warte(zwei, 70)
             ok("ein neues Display erscheint von selbst als media_player (ohne Neustart der Integration); ohne Kontakt unavailable",
                x2 and x2["state"] == "unavailable", (x2, [e["entity_id"] + "=" + e["state"] for e in (await ha(s, "GET", "/api/states"))[1]

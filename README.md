@@ -27,7 +27,7 @@ Manuell: den Ordner `custom_components/saga` nach `<config>/custom_components/sa
 
 ### Was entsteht
 
-- Je Display ein `media_player` (Gerät mit dem **Raum als Bereichsvorschlag**). **Neue Displays erscheinen von selbst**, ein
+- Je Display ein `media_player` (Gerät mit dem **Raum als Bereichsvorschlag**, `entity_id` aus dem Namen ohne Bereich davor, z. B. „Küche“ → `media_player.kueche`). **Neue Displays erscheinen von selbst**, ein
   Display, das in Saga entfernt wird, wird „nicht verfügbar“.
 - Funktionen: Abspielen (`play_media`, auch `media-source://`), Pause/Weiter, Stopp, Lautstärke, Stumm, Medien durchsuchen.
 - Abfrage alle 5 s, solange ein Display spielt, sonst alle 30 s, dazu sofort nach jedem Befehl. Lautstärke-Änderungen werden gesammelt.
@@ -70,7 +70,7 @@ scope *Room displays as speakers* (nothing else).
 *Settings › Devices & services › Add integration › Saga* › enter the Saga address (`https://…`) and the token. Plain `http` only on
 your own network and only with the explicit checkbox. The connection is tested during setup.
 
-**What you get:** one `media_player` per display (device with the **room as suggested area**); **new displays appear on their own**,
+**What you get:** one `media_player` per display (device with the **room as suggested area**, `entity_id` from the name without the area in front, e.g. "Küche" → `media_player.kueche`); **new displays appear on their own**,
 removed ones become unavailable. Play (also `media-source://`), pause/resume, stop, volume, mute, browse media. Polling every 5 s
 while a display plays, otherwise every 30 s, plus right after each command; volume changes are bundled. The attribute `saga_display`
 tells Saga that this is the display's own speaker so it is released automatically (Saga's block rules still apply). At night

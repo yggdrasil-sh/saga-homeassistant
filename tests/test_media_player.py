@@ -18,11 +18,11 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.saga.const import SCAN_IDLE, SCAN_PLAYING, VOLUME_DELAY_S
-from custom_components.saga.media_player import clean_metadata
+from custom_components.saga.media_player import clean_metadata, object_id
 
 from .conftest import LISTE, TOKEN, antworten, display
 
-E1 = "media_player.kuchendisplay"
+E1 = "media_player.kuechendisplay"
 
 
 async def einrichten(hass, aioclient_mock, liste, entry):
@@ -52,6 +52,21 @@ async def test_entitaet_je_display_mit_raum_und_attribut(hass: HomeAssistant, ai
     dev = dr.async_get(hass).async_get(ent.device_id)
     assert dev.manufacturer == "Saga" and dev.name == "Küchendisplay"
     assert ar.async_get(hass).async_get_area(dev.area_id).name == "Küche"       # suggested_area = wirksamer Raum
+
+
+def test_object_id_umlaute_ohne_bereich():
+    assert object_id("Küche") == "kueche" and object_id("Büro Süd") == "buero_sued" and object_id("Straße") == "strasse"
+    assert object_id("") is None and object_id("!!") is None
+
+
+async def test_entity_id_aus_dem_namen_ohne_bereich(hass: HomeAssistant, aioclient_mock, liste, entry):
+    # Display "Küche" im Raum "Küche" (Saga nennt dann nur den Raum): media_player.kueche, nicht kuche oder kuche_kuche (Bereich davor)
+    liste["displays"] = [display(7, name="Küche", raum="Küche"), display(8, name="Küche", raum="Küche")]
+    await einrichten(hass, aioclient_mock, liste, entry)
+    assert hass.states.get("media_player.kueche") is not None
+    assert hass.states.get("media_player.kueche_2") is not None              # gleicher Name: Home Assistant zaehlt weiter
+    ent = er.async_get(hass).async_get("media_player.kueche")
+    assert ar.async_get(hass).async_get_area(dr.async_get(hass).async_get(ent.device_id).area_id).name == "Küche"
 
 
 async def test_zustand_position_titel_cover(hass: HomeAssistant, aioclient_mock, liste, entry):

@@ -25,6 +25,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import is_hass_url
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .api import SagaDisplayOffline, SagaError, SagaRejected
 from .const import DOMAIN, REFRESH_AFTER_S, VOLUME_DELAY_S
@@ -50,6 +51,15 @@ STATES = {
     "off": MediaPlayerState.OFF,
 }
 METADATA_TEXT = {"title": 200, "artist": 200, "album": 200, "imageUrl": 500}
+_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+
+
+def object_id(name: str) -> str | None:
+    """Name des Displays -> Vorschlag fuer die entity_id (Küche -> kueche). Ohne Vorschlag setzt Home Assistant ab 2026.12 den
+    Bereich vor den Geraetenamen (media_player.kuche_kuche) und macht aus ü ein u. Gilt nur beim ersten Anlegen; danach bleibt die
+    entity_id, auch wenn das Display umbenannt wird. Doppelte Namen bekommen von Home Assistant _2, _3 ..."""
+    s = slugify((name or "").translate(_UMLAUTE))
+    return s if s and s != "unknown" else None
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SagaConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
@@ -99,6 +109,8 @@ class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
         self._cancel_volume: CALLBACK_TYPE | None = None
         self._cancel_refresh: CALLBACK_TYPE | None = None
         d = self._d
+        if oid := object_id(d.get("name") or d.get("raum") or ""):
+            self.entity_id = f"media_player.{oid}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._attr_unique_id)},
             name=d.get("name") or d.get("raum") or f"Display {display_id}",
