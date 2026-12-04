@@ -1,6 +1,11 @@
 """Ein media_player je Saga-Raumdisplay (neue Displays erscheinen von selbst). Music Assistant nimmt ihn ueber den Anbieter
 "Home Assistant Media Players" auf; play_media geht ueber Saga an das Display (Saga holt den Strom nur von Home Assistant oder
-von der in Saga eingestellten Music-Assistant-Adresse)."""
+von der in Saga eingestellten Music-Assistant-Adresse).
+
+Music Assistant spiegelt den Player zurueck nach Home Assistant (eigene Entitaet der Plattform music_assistant, Geraet mit dem
+Identifier ("music_assistant", <entity_id dieser Entitaet>)). Dieser Spiegel traegt die Warteschlange. Die Entitaet kennt ihn
+(Attribut saga_ma_spiegel, aus den Registries) und meldet NEXT_TRACK/PREVIOUS_TRACK nur, solange er bekannt ist; Weiter und
+Zurueck reicht sie an ihn weiter - das Display selbst kennt nur einen durchgehenden Strom und wuerde dabei stoppen."""
 from __future__ import annotations
 
 import logging
@@ -19,6 +24,8 @@ from homeassistant.components.media_player import (
 )
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
@@ -44,6 +51,8 @@ FEATURES = (
     | MediaPlayerEntityFeature.VOLUME_MUTE
     | MediaPlayerEntityFeature.BROWSE_MEDIA
 )
+QUEUE_FEATURES = MediaPlayerEntityFeature.NEXT_TRACK | MediaPlayerEntityFeature.PREVIOUS_TRACK
+MA_DOMAIN = "music_assistant"
 STATES = {
     "idle": MediaPlayerState.IDLE,
     "playing": MediaPlayerState.PLAYING,
@@ -108,6 +117,8 @@ class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
         self._opt_until = 0.0
         self._cancel_volume: CALLBACK_TYPE | None = None
         self._cancel_refresh: CALLBACK_TYPE | None = None
+        self._mirror: str | None = None                  # entity_id des Music-Assistant-Spiegels (None = keiner oder nicht eindeutig)
+        self._forwarding = False                         # Schutz vor einer Schleife: Music Assistant ruft uns beim Weiterreichen zurueck
         d = self._d
         if oid := object_id(d.get("name") or d.get("raum") or ""):
             self.entity_id = f"media_player.{oid}"
@@ -131,7 +142,45 @@ class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         # saga_display: Saga erkennt daran den eigenen Lautsprecher eines Displays und gibt ihn ohne Handgriff frei. Nie mass_player_type.
-        return {"saga_display": self._id}
+        # saga_ma_spiegel: der Music-Assistant-Spiegel (entity_id), damit Saga beide als ein Geraet behandelt.
+        return {"saga_display": self._id, "saga_ma_spiegel": self._mirror or ""}
+
+    @property
+    def supported_features(self) -> MediaPlayerEntityFeature:
+        """Weiter/Zurueck nur mit bekanntem Spiegel: nur dann kann die Entitaet sie an die Warteschlange weiterreichen."""
+        return FEATURES | QUEUE_FEATURES if self._mirror else FEATURES
+
+    # --- Music-Assistant-Spiegel -----------------------------------------------------------------------------------
+    @callback
+    def _find_mirror(self) -> str | None:
+        """Entitaeten der Plattform music_assistant, deren unique_id unsere entity_id ist oder deren Geraet den Identifier
+        ("music_assistant", <unsere entity_id>) hat. Nur bei genau einem Treffer (sonst nicht raten)."""
+        if not self.entity_id:
+            return None
+        ent_reg, dev_reg = er.async_get(self.hass), dr.async_get(self.hass)
+        found: set[str] = set()
+        if eid := ent_reg.async_get_entity_id("media_player", MA_DOMAIN, self.entity_id):
+            found.add(eid)
+        if dev := dev_reg.async_get_device(identifiers={(MA_DOMAIN, self.entity_id)}):
+            found.update(e.entity_id for e in er.async_entries_for_device(ent_reg, dev.id)
+                         if e.platform == MA_DOMAIN and e.domain == "media_player" and not e.disabled_by)
+        found.discard(self.entity_id)
+        return next(iter(found)) if len(found) == 1 else None
+
+    @callback
+    def _update_mirror(self, _event: Any = None) -> None:
+        mirror = self._find_mirror()
+        if mirror != self._mirror:
+            self._mirror = mirror
+            if self.hass is not None and self.entity_id:
+                self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._mirror = self._find_mirror()
+        # Music Assistant legt den Spiegel an, benennt ihn um oder loescht ihn: Registry-Ereignisse und jede Abfrage pruefen es neu
+        self.async_on_remove(self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._update_mirror))
+        self.async_on_remove(self.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._update_mirror))
 
     @property
     def state(self) -> MediaPlayerState | None:
@@ -189,6 +238,7 @@ class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
+        self._mirror = self._find_mirror()
         if self._opt_volume is not None:
             v = self._d.get("lautstaerke")
             if self._cancel_volume is None and (not isinstance(v, (int, float)) or abs(v - self._opt_volume) < 0.03 or
@@ -239,6 +289,27 @@ class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
     async def async_media_stop(self) -> None:
         await self._send({"befehl": "stop"})
         await self._after_command()
+
+    async def _forward(self, service: str) -> None:
+        """Weiter/Zurueck an die Warteschlange (den Spiegel) reichen - nie an den Strom des Displays. Ohne Spiegel passiert nichts am
+        Display (der Strom laeuft weiter) und der Aufrufer bekommt einen Fehler. Ruft Music Assistant uns beim Weiterreichen
+        selbst wieder an, wird das ignoriert (sonst Schleife)."""
+        if self._forwarding:
+            return
+        mirror = self._find_mirror()
+        if mirror is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_queue")
+        self._forwarding = True
+        try:
+            await self.hass.services.async_call("media_player", service, {"entity_id": mirror}, blocking=True)
+        finally:
+            self._forwarding = False
+
+    async def async_media_next_track(self) -> None:
+        await self._forward("media_next_track")
+
+    async def async_media_previous_track(self) -> None:
+        await self._forward("media_previous_track")
 
     async def async_mute_volume(self, mute: bool) -> None:
         await self._send({"befehl": "volume_mute", "muted": bool(mute)})

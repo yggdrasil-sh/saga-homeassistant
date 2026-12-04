@@ -43,6 +43,9 @@
     },
     "saga_unreachable": {
       "message": "Saga ist nicht erreichbar."
+    },
+    "no_queue": {
+      "message": "Weiter und Zurück gehen über Music Assistant, und der Player dort ist nicht bekannt."
     }
   }
 }

@@ -43,6 +43,9 @@
     },
     "saga_unreachable": {
       "message": "Saga cannot be reached."
+    },
+    "no_queue": {
+      "message": "Next and previous go through Music Assistant, and its player is not known."
     }
   }
 }

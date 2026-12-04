@@ -248,3 +248,142 @@ async def test_durchsuchen_nur_audio(hass: HomeAssistant, aioclient_mock, liste,
         await ent.async_browse_media(None, None)
     f = seen["filter"]
     assert f(type("I", (), {"media_content_type": "audio/mpeg"})()) and not f(type("I", (), {"media_content_type": "video/mp4"})())
+
+
+# --- Music-Assistant-Spiegel (0.1.1) -----------------------------------------------------------------------------------------
+QUEUE = MediaPlayerEntityFeature.NEXT_TRACK | MediaPlayerEntityFeature.PREVIOUS_TRACK
+BASIS = (MediaPlayerEntityFeature.PLAY_MEDIA | MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE | MediaPlayerEntityFeature.STOP
+         | MediaPlayerEntityFeature.VOLUME_SET | MediaPlayerEntityFeature.VOLUME_MUTE | MediaPlayerEntityFeature.BROWSE_MEDIA)
+
+
+def _ma_entry(hass):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    e = MockConfigEntry(domain="music_assistant", data={})
+    e.add_to_hass(hass)
+    return e
+
+
+def _spiegel_ueber_geraet(hass, ma, own=E1, object_id="spiegel"):
+    """So legt Music Assistant ihn an: Geraet mit dem Identifier ("music_assistant", <unsere entity_id>), Entitaet der Plattform
+    music_assistant (die unique_id ist bei MA die Player-ID)."""
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=ma.entry_id, identifiers={("music_assistant", own)}, name="Küche")
+    return er.async_get(hass).async_get_or_create("media_player", "music_assistant", "ma-" + object_id, config_entry=ma, device_id=dev.id,
+                                                  suggested_object_id=object_id)
+
+
+def _dienste(hass):
+    """Alle media_player-Dienstaufrufe mitschreiben (Ereignis call_service): [(dienst, entity_id)]."""
+    got = []
+
+    def _seen(ev):
+        if ev.data.get("domain") == "media_player":
+            ids = (ev.data.get("service_data") or {}).get("entity_id")
+            got.append((ev.data["service"], ids))
+    hass.bus.async_listen("call_service", _seen)
+    return got
+
+
+async def test_ohne_spiegel_kein_weiter_zurueck_und_leeres_attribut(hass: HomeAssistant, aioclient_mock, liste, entry):
+    await einrichten(hass, aioclient_mock, liste, entry)
+    s = hass.states.get(E1)
+    assert s.attributes["saga_ma_spiegel"] == "" and s.attributes["supported_features"] == int(BASIS)
+    n = len(posts(aioclient_mock))
+    with pytest.raises(HomeAssistantError):                                     # HA lehnt es ab, noch bevor die Entitaet es sieht
+        await hass.services.async_call("media_player", "media_next_track", {"entity_id": E1}, blocking=True)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("media_player", "media_previous_track", {"entity_id": E1}, blocking=True)
+    assert len(posts(aioclient_mock)) == n                                      # nichts beim Display (kein stop, kein play)
+
+
+async def test_spiegel_ueber_geraet_wird_erkannt_und_weiter_zurueck_gehen_an_ihn(hass: HomeAssistant, aioclient_mock, liste, entry):
+    await einrichten(hass, aioclient_mock, liste, entry)
+    ma = _ma_entry(hass)
+    spiegel = _spiegel_ueber_geraet(hass, ma)
+    await hass.async_block_till_done()                                          # Registry-Ereignis -> Attribut und Funktionen
+    s = hass.states.get(E1)
+    assert s.attributes["saga_ma_spiegel"] == spiegel.entity_id
+    assert s.attributes["supported_features"] == int(BASIS | QUEUE)
+    got = _dienste(hass)
+    n = len(posts(aioclient_mock))
+    await hass.services.async_call("media_player", "media_next_track", {"entity_id": E1}, blocking=True)
+    await hass.services.async_call("media_player", "media_previous_track", {"entity_id": E1}, blocking=True)
+    await hass.async_block_till_done()
+    assert ("media_next_track", spiegel.entity_id) in got and ("media_previous_track", spiegel.entity_id) in got
+    assert len(posts(aioclient_mock)) == n                                      # kein Befehl (stop, play ...) beim Display
+    assert not any(c[1] and "/befehl" in str(c[1]) for c in aioclient_mock.mock_calls[n:] if c[0] == "POST")
+
+
+async def test_spiegel_ueber_unique_id(hass: HomeAssistant, aioclient_mock, liste, entry):
+    await einrichten(hass, aioclient_mock, liste, entry)
+    ma = _ma_entry(hass)
+    spiegel = er.async_get(hass).async_get_or_create("media_player", "music_assistant", E1, config_entry=ma, suggested_object_id="ohne_geraet")
+    await hass.async_block_till_done()
+    assert hass.states.get(E1).attributes["saga_ma_spiegel"] == spiegel.entity_id
+
+
+async def test_spiegel_umbenannt_geloescht_und_zwei_kandidaten(hass: HomeAssistant, aioclient_mock, liste, entry):
+    await einrichten(hass, aioclient_mock, liste, entry)
+    ma = _ma_entry(hass)
+    reg = er.async_get(hass)
+    sp = _spiegel_ueber_geraet(hass, ma)
+    await hass.async_block_till_done()
+    assert hass.states.get(E1).attributes["saga_ma_spiegel"] == sp.entity_id
+    # MA benennt den Spiegel um: die neue entity_id gilt sofort, die Funktionen bleiben
+    reg.async_update_entity(sp.entity_id, new_entity_id="media_player.kuche")
+    await hass.async_block_till_done()
+    s = hass.states.get(E1)
+    assert s.attributes["saga_ma_spiegel"] == "media_player.kuche" and s.attributes["supported_features"] == int(BASIS | QUEUE)
+    got = _dienste(hass)
+    await hass.services.async_call("media_player", "media_next_track", {"entity_id": E1}, blocking=True)
+    await hass.async_block_till_done()
+    assert ("media_next_track", "media_player.kuche") in got
+    # zwei Kandidaten (zweite Entitaet ueber die unique_id): nicht raten
+    zweiter = reg.async_get_or_create("media_player", "music_assistant", E1, config_entry=ma, suggested_object_id="zweiter")
+    await hass.async_block_till_done()
+    s = hass.states.get(E1)
+    assert zweiter.entity_id != "media_player.kuche"
+    assert s.attributes["saga_ma_spiegel"] == "" and s.attributes["supported_features"] == int(BASIS)
+    reg.async_remove(zweiter.entity_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(E1).attributes["saga_ma_spiegel"] == "media_player.kuche"
+    # MA loescht den Spiegel: wieder ohne Weiter/Zurueck
+    reg.async_remove("media_player.kuche")
+    await hass.async_block_till_done()
+    s = hass.states.get(E1)
+    assert s.attributes["saga_ma_spiegel"] == "" and s.attributes["supported_features"] == int(BASIS)
+
+
+async def test_fremde_entitaeten_sind_kein_spiegel(hass: HomeAssistant, aioclient_mock, liste, entry):
+    await einrichten(hass, aioclient_mock, liste, entry)
+    ma = _ma_entry(hass)
+    reg = er.async_get(hass)
+    # anderer MA-Player, eine Entitaet einer anderen Plattform mit gleicher unique_id, abgeschaltete MA-Entitaet
+    _spiegel_ueber_geraet(hass, ma, own="media_player.wohnzimmer", object_id="wz")
+    reg.async_get_or_create("media_player", "andere_plattform", E1, suggested_object_id="fremd")
+    aus = _spiegel_ueber_geraet(hass, ma, object_id="aus")
+    reg.async_update_entity(aus.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert hass.states.get(E1).attributes["saga_ma_spiegel"] == ""
+
+
+async def test_weiterreichen_ohne_spiegel_stoppt_nichts_und_schleife_wird_unterbrochen(hass: HomeAssistant, aioclient_mock, liste, entry):
+    await einrichten(hass, aioclient_mock, liste, entry)
+    ma = _ma_entry(hass)
+    spiegel = _spiegel_ueber_geraet(hass, ma)
+    await hass.async_block_till_done()
+    ent = hass.data["media_player"].get_entity(E1)
+    got = _dienste(hass)
+    # Music Assistant ruft uns beim Weiterreichen selbst zurueck: wird ignoriert (sonst Schleife)
+    ent._forwarding = True
+    await ent.async_media_next_track()
+    assert not got
+    ent._forwarding = False
+    # Spiegel verschwindet, der Aufruf kommt trotzdem an: Fehler, nichts beim Display
+    er.async_get(hass).async_remove(spiegel.entity_id)
+    ent._mirror = spiegel.entity_id                                             # Zustand von eben (Ereignis noch nicht verarbeitet)
+    n = len(posts(aioclient_mock))
+    with pytest.raises(HomeAssistantError):
+        await ent.async_media_next_track()
+    with pytest.raises(HomeAssistantError):
+        await ent.async_media_previous_track()
+    assert len(posts(aioclient_mock)) == n and not got

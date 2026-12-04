@@ -213,6 +213,42 @@ async def run():
                    and a.get("media_position_updated_at") and a.get("media_content_type") == "music", a)
                 ok("Cover: HA liefert es ueber den eigenen Proxy (entity_picture), Saga holt es nie", str(a.get("entity_picture", "")).startswith("/api/media_player_proxy/"), a.get("entity_picture"))
 
+            # --- Music-Assistant-Spiegel (0.1.1): nur eine ATTRAPPE - ein Zustand mit den echten Attributen eines Spiegels (kein echtes Music
+            #     Assistant, keine Registry-Eintraege der Plattform music_assistant). Belegt, dass Saga ihn am echten /api/states erkennt und
+            #     Display-Player und Spiegel eine Kachel sind; das Weiterreichen von Weiter/Zurueck ueber die Registries belegt nur pytest.
+            st, x = await ha(s, "GET", f"/api/states/{eid}")
+            ok("echtes HA: Attribut saga_ma_spiegel ist da und leer, Weiter/Zurueck ohne Spiegel nicht gemeldet",
+               x["attributes"].get("saga_ma_spiegel") == "" and not (x["attributes"].get("supported_features", 0) & 48), x["attributes"])
+            hatok = open(TOKEN_DATEI).read().strip()
+            st, d = await saga(s, "PUT", "/api/settings/ha", body={"url": HA, "token": hatok}, cookie=A)
+            ok("Saga mit dem echten HA verbunden", st == 200 and d.get("eingerichtet") is True, (st, d))
+            await ha(s, "POST", "/api/states/media_player.attrappe_ma",
+                     {"state": "playing", "attributes": {"friendly_name": "Küche", "mass_player_type": "player", "active_queue": eid,
+                                                         "app_id": "music_assistant", "supported_features": 7796287, "volume_level": 0.2,
+                                                         "media_title": "Spiegel-Titel", "media_artist": "Spiegel-Band", "media_duration": 100,
+                                                         "media_position": 5, "device_class": "speaker"}})
+
+            async def kachel():
+                st, d = await saga(s, "GET", "/api/raum/v1/zustand?kann=ha,medien", dtok)
+                return d.get("medien") if st == 200 else None
+            async def mit_spiegel():
+                m = await kachel()
+                return m if m and len(m) == 1 and m[0]["titel"] == "Spiegel-Titel" else None
+            m = await warte(mit_spiegel, 30) or await kachel()
+            ok("Saga: Display-Player und Spiegel sind EINE Kachel, Titel aus dem Spiegel, Weiter/Zurueck da",
+               m and len(m) == 1 and m[0]["titel"] == "Spiegel-Titel" and m[0]["name"] == "Kueche" and "naechste" in m[0]["funktionen"], m)
+            befehle.clear()
+            st, d = await saga(s, "POST", "/api/raum/v1/medien/saga-eigen/befehl", dtok, {"befehl": "naechste"})
+            await asyncio.sleep(2)
+            ok("'naechste' geht an den Spiegel, beim Display kommt weder stop noch pause noch play an",
+               st == 200 and not [b for b in befehle if b["art"] in ("stop", "pause", "play", "play_media")], (st, d, befehle))
+            await ha(s, "DELETE", "/api/states/media_player.attrappe_ma")
+            async def ohne_spiegel():
+                m = await kachel()
+                return m if m and len(m) == 1 and "naechste" not in m[0]["funktionen"] else None
+            m = await warte(ohne_spiegel, 30)
+            ok("Spiegel weg: wieder die eigene Entitaet, ohne Weiter/Zurueck", m is not None and len(m) == 1 and "naechste" not in m[0]["funktionen"], m)
+
             # --- Lautstaerke (gesammelt), Pause ---
             befehle.clear()
             for v in (0.2, 0.3, 0.35):
@@ -220,7 +256,9 @@ async def run():
             vs = await warte(lambda: [b for b in befehle if b["art"] == "volume_set"], 10)
             await asyncio.sleep(1.5)
             vs = [b for b in befehle if b["art"] == "volume_set"]
-            ok("volume_set: wenige Befehle, der letzte Wert zaehlt", 1 <= len(vs) <= 2 and abs(vs[-1]["level"] - 0.35) < 0.01, vs)
+            from saga import raum_bruecke
+            soll = raum_bruecke._gekappt(0.35)                  # in der Ruhezeit (22-7 Uhr) kappt Saga auf den Deckel
+            ok("volume_set: wenige Befehle, der letzte Wert zaehlt (nachts gekappt)", 1 <= len(vs) <= 2 and abs(vs[-1]["level"] - soll) < 0.01, vs)
             await ha(s, "POST", "/api/services/media_player/media_pause", {"entity_id": eid})
             ok("media_pause kommt als pause beim Display an", await warte(lambda: any(b["art"] == "pause" for b in befehle), 10))
             # Saga-seitig laeuft das Display 'offline' -> sauberer Fehler

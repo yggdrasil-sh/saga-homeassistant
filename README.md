@@ -35,6 +35,12 @@ Manuell: den Ordner `custom_components/saga` nach `<config>/custom_components/sa
 - Abfrage alle 5 s, solange ein Display spielt, sonst alle 30 s, dazu sofort nach jedem Befehl. Lautstärke-Änderungen werden gesammelt.
 - Das Attribut `saga_display` am `media_player` erkennt Saga als „eigenen Lautsprecher“ dieses Displays und gibt ihn ohne Handgriff frei
   (die Sperrregeln von Saga gelten weiter). Das Ducking beim Sprechen macht das Display selbst.
+- **Music-Assistant-Spiegel (ab 0.1.1):** Music Assistant spiegelt den Player als eigene Entität (Plattform `music_assistant`, bei dir
+  z. B. `media_player.kuche`) zurück nach Home Assistant. Die Integration findet ihn über die Registries (Gerät mit dem Identifier
+  `music_assistant` + eigene `entity_id`, oder `unique_id` gleich der eigenen `entity_id`) und nennt ihn im Attribut `saga_ma_spiegel`
+  (leer = keiner oder nicht eindeutig); Saga behandelt beide als **ein** Gerät. **Weiter und Zurück** (`NEXT_TRACK`/`PREVIOUS_TRACK`)
+  meldet die Entität nur, solange der Spiegel bekannt ist, und reicht sie an ihn weiter (die Warteschlange liegt bei Music Assistant;
+  das Display kennt nur einen durchgehenden Strom und würde dabei stoppen). Springen (`SEEK`) gibt es nicht.
 - Nachts (22–7 Uhr, Einstellung von Saga) gilt ein Lautstärke-Deckel; die Entität zeigt den Wert, den das Display wirklich hat.
 
 ### Music Assistant
@@ -79,6 +85,11 @@ removed ones become unavailable. Play (also `media-source://`), pause/resume, st
 while a display plays, otherwise every 30 s, plus right after each command; volume changes are bundled. The attribute `saga_display`
 tells Saga that this is the display's own speaker so it is released automatically (Saga's block rules still apply). At night
 (22:00-07:00, set by Saga) a volume cap applies.
+
+**Music Assistant mirror (0.1.1 and later):** Music Assistant mirrors the player back into Home Assistant as its own entity (platform
+`music_assistant`). The integration finds it through the registries and names it in the attribute `saga_ma_spiegel` (empty = none or
+ambiguous), so Saga treats both as one device. **Next and previous** are only offered while the mirror is known and are passed on to it
+(the queue lives in Music Assistant; the display only knows one continuous stream and would stop). There is no seeking.
 
 **Music Assistant:** once, enable *Settings › Player providers › Home Assistant Media Players* and **tick** the display players;
 Music Assistant does not pick up a *new* display by itself (Home Assistant does).
