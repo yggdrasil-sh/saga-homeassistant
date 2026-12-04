@@ -1,0 +1,288 @@
+"""Ein media_player je Saga-Raumdisplay (neue Displays erscheinen von selbst). Music Assistant nimmt ihn ueber den Anbieter
+"Home Assistant Media Players" auf; play_media geht ueber Saga an das Display (Saga holt den Strom nur von Home Assistant oder
+von der in Saga eingestellten Music-Assistant-Adresse)."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from homeassistant.components import media_source
+from homeassistant.components.media_player import (
+    BrowseMedia,
+    MediaPlayerEntity,
+    MediaPlayerEntityFeature,
+    MediaPlayerState,
+    MediaType,
+    async_process_play_media_url,
+)
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.network import is_hass_url
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
+
+from .api import SagaDisplayOffline, SagaError, SagaRejected
+from .const import DOMAIN, REFRESH_AFTER_S, VOLUME_DELAY_S
+from .coordinator import SagaConfigEntry, SagaCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+PARALLEL_UPDATES = 1
+
+FEATURES = (
+    MediaPlayerEntityFeature.PLAY_MEDIA
+    | MediaPlayerEntityFeature.PLAY
+    | MediaPlayerEntityFeature.PAUSE
+    | MediaPlayerEntityFeature.STOP
+    | MediaPlayerEntityFeature.VOLUME_SET
+    | MediaPlayerEntityFeature.VOLUME_MUTE
+    | MediaPlayerEntityFeature.BROWSE_MEDIA
+)
+STATES = {
+    "idle": MediaPlayerState.IDLE,
+    "playing": MediaPlayerState.PLAYING,
+    "paused": MediaPlayerState.PAUSED,
+    "off": MediaPlayerState.OFF,
+}
+METADATA_TEXT = {"title": 200, "artist": 200, "album": 200, "imageUrl": 500}
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: SagaConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
+    coordinator = entry.runtime_data
+    known: set[int] = set()
+
+    @callback
+    def _add_new() -> None:
+        """Bei jeder Abfrage: Displays, die es noch nicht gibt, als neue Entitaeten anlegen (ohne Neustart)."""
+        new = [i for i in (coordinator.data or {}) if i not in known]
+        if new:
+            known.update(new)
+            async_add_entities(SagaMediaPlayer(coordinator, entry, i) for i in new)
+
+    _add_new()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+
+
+def clean_metadata(raw: Any) -> dict[str, Any]:
+    """extra.metadata von Music Assistant -> nur die Felder, die Saga kennt (title, artist, album, duration, imageUrl)."""
+    out: dict[str, Any] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, n in METADATA_TEXT.items():
+        v = raw.get(k)
+        if isinstance(v, str) and v:
+            out[k] = v[:n]
+    d = raw.get("duration")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and 0 < d < 1e7:
+        out["duration"] = d
+    return out
+
+
+class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_supported_features = FEATURES
+    _attr_media_image_remotely_accessible = False        # HA holt das Cover selbst (Saga ruft die Adresse nie ab)
+
+    def __init__(self, coordinator: SagaCoordinator, entry: SagaConfigEntry, display_id: int) -> None:
+        super().__init__(coordinator)
+        self._id = display_id
+        base = entry.unique_id or entry.entry_id
+        self._attr_unique_id = f"{base}_{display_id}"
+        self._opt_volume: float | None = None
+        self._opt_until = 0.0
+        self._cancel_volume: CALLBACK_TYPE | None = None
+        self._cancel_refresh: CALLBACK_TYPE | None = None
+        d = self._d
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._attr_unique_id)},
+            name=d.get("name") or d.get("raum") or f"Display {display_id}",
+            manufacturer="Saga", model="Raumdisplay",
+            suggested_area=d.get("raum") or None,
+        )
+
+    # --- Zustand ---------------------------------------------------------------------------------------------------
+    @property
+    def _d(self) -> dict[str, Any]:
+        return (self.coordinator.data or {}).get(self._id) or {}
+
+    @property
+    def available(self) -> bool:
+        d = self._d
+        return bool(d) and d.get("zustand") != "unavailable" and super().available
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        # saga_display: Saga erkennt daran den eigenen Lautsprecher eines Displays und gibt ihn ohne Handgriff frei. Nie mass_player_type.
+        return {"saga_display": self._id}
+
+    @property
+    def state(self) -> MediaPlayerState | None:
+        return STATES.get(self._d.get("zustand"))
+
+    @property
+    def volume_level(self) -> float | None:
+        if self._opt_volume is not None and dt_util.utcnow().timestamp() < self._opt_until:
+            return self._opt_volume
+        v = self._d.get("lautstaerke")
+        return float(v) if isinstance(v, (int, float)) else None
+
+    @property
+    def is_volume_muted(self) -> bool | None:
+        return bool(self._d.get("stumm"))
+
+    @property
+    def media_content_id(self) -> str | None:
+        return self._d.get("medien") or None
+
+    @property
+    def media_content_type(self) -> MediaType | None:
+        return MediaType.MUSIC if self._d.get("medien") else None
+
+    @property
+    def media_title(self) -> str | None:
+        return self._d.get("titel") or None
+
+    @property
+    def media_artist(self) -> str | None:
+        return self._d.get("kuenstler") or None
+
+    @property
+    def media_album_name(self) -> str | None:
+        return self._d.get("album") or None
+
+    @property
+    def media_duration(self) -> int | None:
+        v = self._d.get("dauer")
+        return int(v) if isinstance(v, (int, float)) and v > 0 else None
+
+    @property
+    def media_position(self) -> int | None:
+        v = self._d.get("position")
+        return int(v) if isinstance(v, (int, float)) and v >= 0 else None
+
+    @property
+    def media_position_updated_at(self) -> datetime | None:
+        v = self._d.get("position_aktualisiert")
+        return dt_util.utc_from_timestamp(v) if isinstance(v, (int, float)) and self.media_position is not None else None
+
+    @property
+    def media_image_url(self) -> str | None:
+        return self._d.get("bild") or None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        if self._opt_volume is not None:
+            v = self._d.get("lautstaerke")
+            if self._cancel_volume is None and (not isinstance(v, (int, float)) or abs(v - self._opt_volume) < 0.03 or
+                                                dt_util.utcnow().timestamp() >= self._opt_until):
+                self._opt_volume = None                 # Saga hat den Wert (ggf. gekappt) uebernommen: ab jetzt gilt dessen Antwort
+        super()._handle_coordinator_update()
+
+    async def async_will_remove_from_hass(self) -> None:
+        for c in (self._cancel_volume, self._cancel_refresh):
+            if c is not None:
+                c()
+        self._cancel_volume = self._cancel_refresh = None
+
+    # --- Befehle ---------------------------------------------------------------------------------------------------
+    async def _send(self, body: dict[str, Any]) -> None:
+        try:
+            await self.coordinator.api.command(self._id, body)
+        except SagaDisplayOffline:
+            self.coordinator.mark_unavailable(self._id)
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="display_offline") from None
+        except SagaRejected as ex:
+            _LOGGER.debug("Saga lehnt den Befehl ab: %s", ex)
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_rejected",
+                                     translation_placeholders={"code": ex.code or str(ex.status)}) from None
+        except SagaError:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="saga_unreachable") from None
+
+    async def _after_command(self) -> None:
+        """Zustand sofort neu holen und einmal nach kurzer Zeit (das Display meldet seinen neuen Zustand erst etwas spaeter)."""
+        await self.coordinator.async_refresh()
+        if self._cancel_refresh is not None:
+            self._cancel_refresh()
+
+        async def _later(_now: datetime) -> None:
+            self._cancel_refresh = None
+            await self.coordinator.async_refresh()
+
+        self._cancel_refresh = async_call_later(self.hass, REFRESH_AFTER_S, _later)
+
+    async def async_media_play(self) -> None:
+        await self._send({"befehl": "play"})
+        await self._after_command()
+
+    async def async_media_pause(self) -> None:
+        await self._send({"befehl": "pause"})
+        await self._after_command()
+
+    async def async_media_stop(self) -> None:
+        await self._send({"befehl": "stop"})
+        await self._after_command()
+
+    async def async_mute_volume(self, mute: bool) -> None:
+        await self._send({"befehl": "volume_mute", "muted": bool(mute)})
+        await self._after_command()
+
+    async def async_set_volume_level(self, volume: float) -> None:
+        """Regler: sofort anzeigen, Aenderungen sammeln und nur den letzten Wert senden."""
+        self._opt_volume = max(0.0, min(1.0, float(volume)))
+        self._opt_until = dt_util.utcnow().timestamp() + 10
+        self.async_write_ha_state()
+        if self._cancel_volume is not None:
+            self._cancel_volume()
+
+        async def _go(_now: datetime) -> None:
+            self._cancel_volume = None
+            try:
+                await self._send({"befehl": "volume_set", "level": self._opt_volume})
+                self._opt_until = dt_util.utcnow().timestamp() + 4       # das Display braucht einen Moment, bis es den Wert meldet
+            except HomeAssistantError:
+                self._opt_volume = None
+                self.async_write_ha_state()
+                return                                  # kein Fehler nach oben: der Aufruf ist laengst zurueckgekehrt
+            await self._after_command()
+
+        self._cancel_volume = async_call_later(self.hass, VOLUME_DELAY_S, _go)
+
+    async def async_play_media(self, media_type: MediaType | str, media_id: str, **kwargs: Any) -> None:
+        """Music Assistant ruft play_media mit der Adresse seines Stroms (media_content_id), media_content_type "music",
+        enqueue "replace" und extra.metadata (title, artist, album, images, imageUrl, duration). media-source:// wird aufgeloest."""
+        extra = kwargs.get("extra")
+        metadata = clean_metadata(extra.get("metadata") if isinstance(extra, dict) else None)
+        if media_source.is_media_source_id(media_id):
+            sourced = await media_source.async_resolve_media(self.hass, media_id, self.entity_id)
+            media_id = sourced.url
+            media_type = sourced.mime_type or media_type
+        url = self._for_saga(async_process_play_media_url(self.hass, media_id, allow_relative_url=True))
+        body: dict[str, Any] = {"befehl": "play_media", "url": url, "media_type": str(getattr(media_type, "value", media_type))[:40]}
+        if metadata:
+            body["metadata"] = metadata
+        await self._send(body)
+        await self._after_command()
+
+    def _for_saga(self, url: str) -> str:
+        """Adresse von Home Assistant selbst als Pfad senden: Saga loest ihn gegen die HA-Adresse im Konto auf (Saga erreicht HA
+        evtl. unter einem anderen Namen als wir uns selbst nennen). Alles andere (Music Assistant) bleibt absolut."""
+        if url.startswith("/") and not url.startswith("//"):
+            return url
+        try:
+            if is_hass_url(self.hass, url):
+                p = urlsplit(url)
+                return p.path + (("?" + p.query) if p.query else "")
+        except Exception:  # noqa: BLE001 - keine HA-Adresse bekannt: absolut lassen
+            pass
+        return url
+
+    async def async_browse_media(self, media_content_type: MediaType | str | None = None,
+                                 media_content_id: str | None = None) -> BrowseMedia:
+        return await media_source.async_browse_media(
+            self.hass, media_content_id, content_filter=lambda item: item.media_content_type.startswith("audio/"))

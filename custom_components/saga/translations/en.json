@@ -1,0 +1,48 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Saga",
+        "description": "Address of your Saga server and an API token with the scope \"Room displays as speakers\" (Saga > Settings > API & integrations).",
+        "data": {
+          "url": "Saga address",
+          "token": "API token",
+          "allow_http": "Allow unencrypted http (own network only)"
+        },
+        "data_description": {
+          "url": "e.g. https://saga.example.org"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Saga: sign in again",
+        "description": "The token was rejected or lacks the scope \"Room displays as speakers\". Please enter a new token.",
+        "data": {
+          "token": "API token"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "This is not a valid address (https://host[:port]).",
+      "https_required": "The address must start with https - or explicitly allow http below.",
+      "invalid_auth": "The token is not accepted.",
+      "missing_scope": "The token lacks the scope \"Room displays as speakers\", or room displays are not enabled for the account.",
+      "cannot_connect": "Saga cannot be reached.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This Saga server is already set up.",
+      "reauth_successful": "Signed in again."
+    }
+  },
+  "exceptions": {
+    "display_offline": {
+      "message": "The display is not reachable right now."
+    },
+    "command_rejected": {
+      "message": "Saga rejected the command ({code})."
+    },
+    "saga_unreachable": {
+      "message": "Saga cannot be reached."
+    }
+  }
+}

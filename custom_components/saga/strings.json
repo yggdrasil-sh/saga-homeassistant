@@ -1,0 +1,48 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Saga verbinden",
+        "description": "Adresse deines Saga-Servers und ein API-Token mit dem Bereich „Raumdisplays als Lautsprecher“ (Saga › Einstellungen › API & Integrationen).",
+        "data": {
+          "url": "Saga-Adresse",
+          "token": "API-Token",
+          "allow_http": "Unverschlüsseltes http erlauben (nur im eigenen Netz)"
+        },
+        "data_description": {
+          "url": "z. B. https://saga.example.org"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Saga: neu anmelden",
+        "description": "Das Token wurde abgelehnt oder es fehlt der Bereich „Raumdisplays als Lautsprecher“. Bitte ein neues Token eintragen.",
+        "data": {
+          "token": "API-Token"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "Das ist keine gültige Adresse (https://host[:port]).",
+      "https_required": "Die Adresse muss mit https beginnen – oder unten http ausdrücklich erlauben.",
+      "invalid_auth": "Das Token wird nicht akzeptiert.",
+      "missing_scope": "Dem Token fehlt der Bereich „Raumdisplays als Lautsprecher“, oder Raumdisplays sind für das Konto nicht freigegeben.",
+      "cannot_connect": "Saga ist nicht erreichbar.",
+      "unknown": "Unerwarteter Fehler."
+    },
+    "abort": {
+      "already_configured": "Dieser Saga-Server ist schon eingerichtet.",
+      "reauth_successful": "Neu angemeldet."
+    }
+  },
+  "exceptions": {
+    "display_offline": {
+      "message": "Das Display ist gerade nicht erreichbar."
+    },
+    "command_rejected": {
+      "message": "Saga hat den Befehl abgelehnt ({code})."
+    },
+    "saga_unreachable": {
+      "message": "Saga ist nicht erreichbar."
+    }
+  }
+}
