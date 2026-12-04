@@ -321,6 +321,22 @@ async def test_spiegel_ueber_unique_id(hass: HomeAssistant, aioclient_mock, list
     assert hass.states.get(E1).attributes["saga_ma_spiegel"] == spiegel.entity_id
 
 
+async def test_abgeschalteter_spiegel_ist_keiner(hass: HomeAssistant, aioclient_mock, liste, entry):
+    """So legt MA ihn wirklich an (unique_id = unsere entity_id UND Geraet mit dem Identifier); vom Nutzer abgeschaltet: kein Spiegel,
+    kein Weiter/Zurueck - auf beiden Wegen."""
+    await einrichten(hass, aioclient_mock, liste, entry)
+    ma = _ma_entry(hass)
+    reg = er.async_get(hass)
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=ma.entry_id, identifiers={("music_assistant", E1)}, name="Küche")
+    sp = reg.async_get_or_create("media_player", "music_assistant", E1, config_entry=ma, device_id=dev.id, suggested_object_id="kuche")
+    await hass.async_block_till_done()
+    assert hass.states.get(E1).attributes["saga_ma_spiegel"] == sp.entity_id
+    reg.async_update_entity(sp.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    s = hass.states.get(E1)
+    assert s.attributes["saga_ma_spiegel"] == "" and s.attributes["supported_features"] == int(BASIS)
+
+
 async def test_spiegel_umbenannt_geloescht_und_zwei_kandidaten(hass: HomeAssistant, aioclient_mock, liste, entry):
     await einrichten(hass, aioclient_mock, liste, entry)
     ma = _ma_entry(hass)

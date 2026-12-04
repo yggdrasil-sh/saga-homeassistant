@@ -159,8 +159,10 @@ class SagaMediaPlayer(CoordinatorEntity[SagaCoordinator], MediaPlayerEntity):
             return None
         ent_reg, dev_reg = er.async_get(self.hass), dr.async_get(self.hass)
         found: set[str] = set()
-        if eid := ent_reg.async_get_entity_id("media_player", MA_DOMAIN, self.entity_id):
-            found.add(eid)
+        if (eid := ent_reg.async_get_entity_id("media_player", MA_DOMAIN, self.entity_id)) and (
+            (e := ent_reg.async_get(eid)) is not None and not e.disabled_by
+        ):
+            found.add(eid)                               # abgeschaltet: wie beim Weg ueber das Geraet kein Spiegel
         if dev := dev_reg.async_get_device(identifiers={(MA_DOMAIN, self.entity_id)}):
             found.update(e.entity_id for e in er.async_entries_for_device(ent_reg, dev.id)
                          if e.platform == MA_DOMAIN and e.domain == "media_player" and not e.disabled_by)
